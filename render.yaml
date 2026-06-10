@@ -1,0 +1,20 @@
+# Render Blueprint for the Fuel Route Optimizer.
+# In the Render dashboard: New + -> Blueprint -> connect this repo.
+services:
+  - type: web
+    name: fuel-route-optimizer
+    runtime: python
+    plan: free
+    # Install deps, gather static files, set up the DB, and load the fuel data.
+    buildCommand: "pip install -r requirements.txt && python manage.py collectstatic --noinput && python manage.py migrate && python manage.py load_fuel_data"
+    startCommand: "gunicorn config.wsgi:application --bind 0.0.0.0:$PORT"
+    envVars:
+      # Render requires a full patch version here, otherwise the build fails.
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: DJANGO_DEBUG
+        value: "False"
+      - key: DJANGO_SECRET_KEY
+        generateValue: true        # Render generates a strong secret
+      - key: ORS_API_KEY
+        sync: false                # set your own key in the dashboard (optional)

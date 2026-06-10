@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Fuel Route Optimizer</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    :root { --bg:#0f172a; --panel:#1e293b; --ink:#e2e8f0; --muted:#94a3b8;
+            --accent:#38bdf8; --line:#334155; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+           background:var(--bg); color:var(--ink); display:flex; height:100vh; }
+    #sidebar { width:380px; min-width:380px; padding:20px; overflow-y:auto;
+               background:var(--panel); border-right:1px solid var(--line); }
+    #map { flex:1; }
+    h1 { font-size:18px; margin:0 0 4px; }
+    p.sub { color:var(--muted); font-size:12px; margin:0 0 18px; }
+    label { display:block; font-size:12px; color:var(--muted); margin:10px 0 4px; }
+    input { width:100%; padding:9px 10px; border-radius:8px; border:1px solid var(--line);
+            background:#0b1222; color:var(--ink); font-size:14px; }
+    button { width:100%; margin-top:14px; padding:10px; border:0; border-radius:8px;
+             background:var(--accent); color:#04293b; font-weight:700; font-size:14px; cursor:pointer; }
+    button:disabled { opacity:.6; cursor:wait; }
+    .summary { margin-top:18px; padding:14px; border-radius:10px; background:#0b1222;
+               border:1px solid var(--line); display:none; }
+    .summary .big { font-size:26px; font-weight:800; color:var(--accent); }
+    .summary .row { display:flex; justify-content:space-between; font-size:13px;
+                    color:var(--muted); margin-top:6px; }
+    .stops { margin-top:14px; display:none; }
+    .stop { padding:10px 12px; border-radius:8px; background:#0b1222; border:1px solid var(--line);
+            margin-bottom:8px; font-size:13px; }
+    .stop .name { font-weight:600; }
+    .stop .meta { color:var(--muted); font-size:12px; margin-top:3px; }
+    .err { display:none; margin-top:14px; padding:12px; border-radius:8px;
+           background:#3b1220; border:1px solid #7f1d1d; color:#fecaca; font-size:13px; }
+    .pill { display:inline-block; font-size:11px; color:var(--muted); }
+  </style>
+</head>
+<body>
+  <div id="sidebar">
+    <h1>Fuel Route Optimizer</h1>
+    <p class="sub">Cheapest fuel stops for a 500&nbsp;mi range @ 10&nbsp;mpg.</p>
+
+    <label>Start (City, ST or lat,lng)</label>
+    <input id="start" value="New York, NY" />
+    <label>Finish (City, ST or lat,lng)</label>
+    <input id="finish" value="Los Angeles, CA" />
+    <button id="go">Find cheapest route</button>
+
+    <div class="err" id="err"></div>
+
+    <div class="summary" id="summary">
+      <div class="big" id="cost"></div>
+      <div class="row"><span>Distance</span><span id="dist"></span></div>
+      <div class="row"><span>Total fuel</span><span id="gal"></span></div>
+      <div class="row"><span>Fuel stops</span><span id="count"></span></div>
+      <div class="row"><span>Drive time</span><span id="dur"></span></div>
+    </div>
+
+    <div class="stops" id="stops"></div>
+  </div>
+  <div id="map"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const map = L.map('map').setView([39.5, -98.35], 4);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19, attribution: '&copy; OpenStreetMap'
+    }).addTo(map);
+
+    let layer = L.layerGroup().addTo(map);
+    const $ = id => document.getElementById(id);
+
+    async function run() {
+      const btn = $('go');
+      btn.disabled = true; btn.textContent = 'Routing...';
+      $('err').style.display = 'none';
+      layer.clearLayers();
+      try {
+        const res = await fetch('/api/fuel-route/', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ start: $('start').value, finish: $('finish').value })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+
+        // Draw route
+        const line = L.geoJSON(data.route, { style: { color: '#38bdf8', weight: 4 } }).addTo(layer);
+        // Endpoints
+        L.marker([data.start.latitude, data.start.longitude]).addTo(layer).bindPopup('Start: ' + data.start.query);
+        L.marker([data.finish.latitude, data.finish.longitude]).addTo(layer).bindPopup('Finish: ' + data.finish.query);
+        // Fuel stops
+        data.fuel_stops.forEach((s, i) => {
+          L.circleMarker([s.latitude, s.longitude], {
+            radius: 7, color: '#fbbf24', fillColor: '#fbbf24', fillOpacity: .9
+          }).addTo(layer).bindPopup(
+            `<b>#${i+1} ${s.station_name}</b><br>${s.city}, ${s.state}<br>` +
+            `$${s.price_per_gallon.toFixed(3)}/gal &middot; ${s.miles_from_start} mi in<br>` +
+            `Buy ${s.gallons_purchased} gal &middot; $${s.cost_at_stop.toFixed(2)}`
+          );
+        });
+        map.fitBounds(line.getBounds(), { padding: [40, 40] });
+
+        // Summary
+        $('cost').textContent = '$' + data.total_fuel_cost.toFixed(2);
+        $('dist').textContent = data.total_distance_miles.toLocaleString() + ' mi';
+        $('gal').textContent = data.total_gallons.toFixed(1) + ' gal';
+        $('count').textContent = data.fuel_stop_count;
+        $('dur').textContent = data.estimated_duration_hours.toFixed(1) + ' h';
+        $('summary').style.display = 'block';
+
+        const box = $('stops'); box.innerHTML = ''; box.style.display = 'block';
+        data.fuel_stops.forEach((s, i) => {
+          const el = document.createElement('div');
+          el.className = 'stop';
+          el.innerHTML = `<div class="name">#${i+1} ${s.station_name}</div>
+            <div class="meta">${s.city}, ${s.state} &middot; ${s.miles_from_start} mi in
+            &middot; <span class="pill">${s.miles_off_route} mi off route</span></div>
+            <div class="meta">$${s.price_per_gallon.toFixed(3)}/gal &middot;
+            ${s.gallons_purchased} gal &middot; <b>$${s.cost_at_stop.toFixed(2)}</b></div>`;
+          box.appendChild(el);
+        });
+      } catch (e) {
+        $('err').textContent = e.message;
+        $('err').style.display = 'block';
+      } finally {
+        btn.disabled = false; btn.textContent = 'Find cheapest route';
+      }
+    }
+    $('go').addEventListener('click', run);
+  </script>
+</body>
+</html>
